@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 
@@ -51,6 +51,10 @@ class _BaseCache(ABC):
         return evicted
 
     addItem = put
+
+    def put_many(self, items: Iterable[CacheItem], /) -> list[CacheItem | None]:
+        """Materialize the input, then perform writes in order until the first error."""
+        return [self.put(item) for item in tuple(items)]
 
     def print(self) -> None:
         """Print one line per user, oldest item first, omitting payloads."""

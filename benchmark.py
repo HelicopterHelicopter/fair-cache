@@ -6,7 +6,7 @@ import random
 from statistics import median
 from time import perf_counter_ns
 
-from fair_cache import Cache, CacheItem, HeapCache
+from fair_cache import Cache, CacheItem, HeapCache, PythonCache
 
 
 def stream(workload: str, users: int, puts: int, seed: int) -> list[CacheItem]:
@@ -24,28 +24,40 @@ def stream(workload: str, users: int, puts: int, seed: int) -> list[CacheItem]:
     return [CacheItem(str(ts), ts, user) for ts, user in enumerate(owners)]
 
 
-def compare(items: list[CacheItem], capacity: int, repeats: int) -> tuple[float, float]:
-    # An untimed pass warms up the code and verifies every eviction by identity.
-    trie, heap = Cache(capacity), HeapCache(capacity)
-    for item in items:
-        if trie.put(item) is not heap.put(item):
+def compare(items: list[CacheItem], capacity: int, repeats: int) -> dict[str, float]:
+    # Verify every eviction by identity, including the batch API, before timing.
+    baseline, current, heap = PythonCache(capacity), Cache(capacity), HeapCache(capacity)
+    victims = Cache(capacity).put_many(items)
+    for item, batch_victim in zip(items, victims, strict=True):
+        expected = baseline.put(item)
+        if (current.put(item) is not expected or heap.put(item) is not expected
+                or batch_victim is not expected):
             raise RuntimeError(f"Different victims at timestamp {item.timestamp}")
-    del trie, heap
+    del baseline, current, heap, victims
 
-    initial, writes = items[:capacity], items[capacity:]
-    samples = {Cache: [], HeapCache: []}
+    initial, writes = items[:capacity], tuple(items[capacity:])
+    cases = [("python", PythonCache), ("cache", Cache), ("heap", HeapCache), ("batch", Cache)]
+    samples = {name: [] for name, _ in cases}
     for run in range(repeats):
-        order = (Cache, HeapCache) if run % 2 == 0 else (HeapCache, Cache)
-        for implementation in order:
-            cache = implementation(capacity)
-            for item in initial:
-                cache.put(item)
-            start = perf_counter_ns()
-            for item in writes:
-                cache.put(item)
-            elapsed = perf_counter_ns() - start
-            samples[implementation].append(elapsed / (len(writes) * 1000))
-    return median(samples[Cache]), median(samples[HeapCache])
+        shift = run % len(cases)
+        for name, implementation in cases[shift:] + cases[:shift]:
+            # A native run may last less than a millisecond. Accumulate
+            # multiple fresh runs to reduce timer and scheduler noise.
+            elapsed = passes = 0
+            while passes < 32 and elapsed < 10_000_000:
+                cache = implementation(capacity)
+                for item in initial:
+                    cache.put(item)
+                start = perf_counter_ns()
+                if name == "batch":
+                    cache.put_many(writes)
+                else:
+                    for item in writes:
+                        cache.put(item)
+                elapsed += perf_counter_ns() - start
+                passes += 1
+            samples[name].append(elapsed / (passes * len(writes)))
+    return {name: median(times) for name, times in samples.items()}
 
 
 def positive(value: str) -> int:
@@ -65,14 +77,25 @@ def main() -> None:
     print(platform.python_implementation(), platform.python_version(), platform.platform())
     print(f"{args.puts} puts per run, {args.repeats} runs, seed {args.seed}")
     print()
-    print("| Workload | Capacity | Trie (us/put) | Heap (us/put) |")
-    print("| --- | ---: | ---: | ---: |")
+    print("Backend:", "Python fallback" if Cache is PythonCache else "native")
+    print("Median nanoseconds per item. Speedups are relative to PythonCache.put.")
+    print("| Workload | Capacity | Python | Heap | Cache | Speedup | Batch | Batch speedup |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    total = {"python": 0.0, "cache": 0.0, "batch": 0.0}
     for workload in ("uniform", "ties", "turnover"):
         for users in args.users:
             items = stream(workload, users, args.puts, args.seed)
             capacity = len(items) - args.puts
-            trie, heap = compare(items, capacity, args.repeats)
-            print(f"| {workload} | {capacity} | {trie:.2f} | {heap:.2f} |", flush=True)
+            t = compare(items, capacity, args.repeats)
+            for name in total:
+                total[name] += t[name]
+            print(
+                f"| {workload} | {capacity} | {t['python']:.1f} | {t['heap']:.1f} | "
+                f"{t['cache']:.1f} | {t['python']/t['cache']:.1f}x | "
+                f"{t['batch']:.1f} | {t['python']/t['batch']:.1f}x |", flush=True,
+            )
+    print(f"Equal writes per case: {total['python']/total['cache']:.1f}x single, "
+          f"{total['python']/total['batch']:.1f}x batch")
 
 
 if __name__ == "__main__":

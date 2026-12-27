@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fair-cache"
-version = "0.1.0"
+version = "0.2.0"
 description = "Multi-user FIFO cache with fair eviction using a fixed-width trie or indexed heap"
 readme = "README.md"
 requires-python = ">=3.10"
