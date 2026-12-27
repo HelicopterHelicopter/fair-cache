@@ -1,0 +1,3 @@
+include benchmark.py test_fair_cache.py
+include .github/workflows/tests.yml
+recursive-include docs *.md
