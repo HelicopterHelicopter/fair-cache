@@ -1,12 +1,10 @@
-import gc
 import io
 import random
 import unittest
-import weakref
 from collections import Counter
 from contextlib import redirect_stdout
 
-from fair_cache import Cache, CacheItem, HeapCache, PythonCache
+from fair_cache import Cache, CacheItem, HeapCache
 
 
 EXAMPLE = [
@@ -120,86 +118,9 @@ class CacheContract:
         for ts in range(4, 500):
             self.assertEqual(cache.put(CacheItem(str(ts), ts, "B")).timestamp, ts - 3)
 
-    def test_batch_identity_and_partial_failure(self):
-        cache = self.cache_type(capacity=3)
-        self.assertIsNone(cache.put(item=EXAMPLE[0]))
-        self.assertEqual(cache.put_many([]), [])
-        victims = cache.put_many(iter(EXAMPLE[1:4]))
-        self.assertEqual(victims[:2], [None, None])
-        self.assertIs(victims[2], EXAMPLE[0])
-        with self.assertRaises(ValueError):
-            cache.put_many([EXAMPLE[4], EXAMPLE[4], EXAMPLE[5]])
-        self.assertIs(cache.addItem(item=EXAMPLE[5]), EXAMPLE[2])
-
-    def test_payload_lifetime_and_cycle_collection(self):
-        class Payload:
-            pass
-
-        cache = self.cache_type(3)
-        payload = Payload()
-        payload.cache = cache
-        ref = weakref.ref(payload)
-        cache.put(CacheItem("1", 1, "A", payload))
-        cache.put(CacheItem("2", 2, "A", payload))
-        cache.put(CacheItem("3", 3, "B", payload))
-        del cache, payload
-        gc.collect()
-        self.assertIsNone(ref())
-
-    def test_rejected_large_timestamps_and_unencodable_user(self):
-        cache = self.cache_type((1 << 64) - 1)
-        for ts in (-(1 << 63) - 1, 1 << 63, 1 << 400, True):
-            with self.assertRaises(ValueError):
-                cache.put(CacheItem("x", ts, "X"))
-        with self.assertRaises(ValueError):
-            cache.put(CacheItem("x", 0, "\ud800"))
-        self.assertEqual(len(cache), 0)
-        cache.put(CacheItem("x", -1, "ok"))
-        self.assertEqual(len(cache), 1)
-
 
 class TrieTests(CacheContract, unittest.TestCase):
-    cache_type = PythonCache
-
-
-@unittest.skipIf(Cache is PythonCache, "optional native extension not built")
-class NativeTests(CacheContract, unittest.TestCase):
     cache_type = Cache
-
-    def test_collisions_and_changing_workloads(self):
-        # These IDs have identical eight-byte suffixes and collide in every
-        # direct slot. Also mix in empty, short, and maximum-length user IDs.
-        rng = random.Random(245)
-        users = [f"{i:056d}abcdefgh" for i in range(80)] + [
-            "x" * i for i in range(65)
-        ] + ["猫", "\x00", "\x00A", "A", "🙂" * 16]
-        for capacity in [1, 3, 8, 47, 120]:
-            fast, reference = Cache(capacity), PythonCache(capacity)
-            for phase in range(20):
-                group = rng.sample(users, rng.choice([1, 3, 16, 100]))
-                records = [
-                    CacheItem(str(i), (1 << 50) + i * 29, rng.choice(group))
-                    for i in range(phase * 250, (phase + 1) * 250)
-                ]
-                expected = reference.put_many(records)
-                for got, want in zip(fast.put_many(records), expected, strict=True):
-                    self.assertIs(got, want)
-                self.assertEqual(self.contents(fast), self.contents(reference))
-
-    @staticmethod
-    def contents(cache):
-        return {queue[0].user_id: list(queue) for queue in cache._queues()}
-
-    def test_subclass_and_missing_fields(self):
-        class Derived(CacheItem):
-            pass
-
-        cache = Cache(1)
-        item = Derived("x", 1, "A")
-        cache.put(item)
-        with self.assertRaises(AttributeError):
-            cache.put(object.__new__(CacheItem))
-        self.assertIs(cache.put(Derived("y", 2, "B")), item)
 
 
 class HeapTests(CacheContract, unittest.TestCase):

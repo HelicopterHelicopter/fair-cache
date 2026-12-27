@@ -9,17 +9,9 @@ the incoming item.
 
 ## Try it
 
-Use Python 3.10 or later. For the fast path, install from the repository
-on CPython with a C compiler and Python development headers available.
-
-```sh
-python -m pip install -e .
-python -c "from fair_cache import Cache, PythonCache; print('native' if Cache is not PythonCache else 'Python fallback')"
-```
-
-If the extension cannot be compiled, the same interface works in pure Python.
-Running directly from an unbuilt checkout also uses the fallback. No
-third-party runtime packages are required.
+Use Python 3.10 or later. Run directly from the repository or install locally
+with `python -m pip install .`. Both implementations use only the standard
+library at runtime.
 
 ```python
 from fair_cache import Cache, CacheItem
@@ -55,44 +47,24 @@ flowchart LR
     E --> P["Insert c1 for C"]
 ```
 
-## Write a batch
-
-When items are already available together, `put_many` saves one interpreter
-call per item. It returns one result per input in order, including `None`
-while the cache is filling.
-
-```python
-from fair_cache import Cache, CacheItem
-
-cache = Cache(2)
-items = (CacheItem("a1", 1, "A"), CacheItem("b1", 2, "B"), CacheItem("a2", 3, "A"))
-assert cache.put_many(items) == [None, None, items[0]]
-```
-
-Use finite batches. The input is materialized first. If an item fails validation,
-earlier valid writes remain applied. A batch of B items takes O(B) time on
-the fixed-width implementations and needs O(B) space for results and input.
-
 ## Choose an index
 
-All three implementations share the same API. Import `PythonCache` or
-`HeapCache` explicitly to compare with the automatic default.
+The same interface supports two ways to find the next victim. Switch to
+`from fair_cache import HeapCache` and `cache = HeapCache(4)` to try the heap.
 
 | Implementation | Full-cache `put` including eviction | How it chooses a queue |
 | --- | --- | --- |
-| [`Cache` with native extension](fair_cache/_native.c) | **O(1) with fixed-width keys** | Compare the oldest staged item, trie winner and last writer |
-| [`PythonCache`](fair_cache/trie.py) | **O(1) with fixed-width keys** | Follow the zero branches of a compressed binary trie |
+| [`Cache`](fair_cache/trie.py) | **O(1) worst case with fixed-width keys** | Follow the zero branches of a compressed binary trie |
 | [`HeapCache`](fair_cache/heap.py) | O(log(U + 1)) expected amortized | Read the root of an indexed binary heap and repair the heap |
 
-For U active users and N items, each implementation needs O(N) storage
-plus fixed overhead. The native index reserves up to 1 MiB for lookup slots
-on a 64-bit build. Construction and `len(cache)` take O(1). Printing visits
-every item once and costs O(N) for bounded output per item.
+For U active users and N resident items, both use O(N) space. Construction
+and `len(cache)` take O(1). Printing visits every item once and costs O(N)
+for bounded output per item.
 
-The worst-case bit-test bound depends on the input limits. The native
-owner trie tests at most 520 bits per path. The Python tries use at most
-128 bits for priorities and 513 bits for owners. See the [index design](docs/design.md)
-and [same-machine timings](docs/benchmarks.md) for the trade-offs.
+The trie has paths of at most 128 bits for priorities and 513 bits for users.
+If widths vary, the number of bit tests scales with key width. The heap uses
+a Python dictionary for average O(1) owner lookup. In the [sample measurements](docs/benchmarks.md),
+the heap was faster for smaller user counts.
 
 ## Input contract
 
@@ -118,7 +90,6 @@ python benchmark.py
 
 The [test suite](test_fair_cache.py) compares each implementation with a
 linear scan over 18,000 seeded insertions, checks both eviction examples,
-and exercises invalid inputs, queue turnover, collisions, batch failures,
-payload lifetime and timestamp boundaries.
+and exercises invalid inputs, queue turnover, and timestamp boundaries.
 [GitHub Actions](.github/workflows/tests.yml) runs the tests, a small
 benchmark, and a package installation check on pushes and pull requests.

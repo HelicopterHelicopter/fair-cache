@@ -1,6 +1,6 @@
 # Designing an O(1) Fair Cache — Beyond LRU and LFU
 
-[Fair Cache](../README.md) · [Native source](../fair_cache/_native.c) · [Python trie](../fair_cache/trie.py) · [Heap](../fair_cache/heap.py) · [Benchmarks](benchmarks.md)
+[Fair Cache](../README.md) · [Trie source](../fair_cache/trie.py) · [Heap source](../fair_cache/heap.py) · [Benchmarks](benchmarks.md)
 
 Four writes fill a shared cache. A writes first, B writes twice, then A writes
 again. C wants a slot. Which item goes?
@@ -77,7 +77,7 @@ Adding 2⁶³ maps the earliest signed timestamp to zero and the latest to
 2⁶⁴ − 1, preserving order. A difference of one in the upper field outweighs
 the entire lower field. Distinct head timestamps guarantee distinct keys.
 
-The [original Python implementation](../fair_cache/trie.py) stores one mapping from
+The [trie implementation](../fair_cache/trie.py) stores one mapping from
 user IDs to queues and another from these priorities to the same queues.
 Each branch tests the most significant bit where the keys below it differ.
 Common stretches of bits take no space. Following zero branches finds the
@@ -134,51 +134,7 @@ Both indexes together take O(U) space, and the queues hold N items in total.
 [Apache Commons' Patricia trie documentation](https://commons.apache.org/proper/commons-collections/apidocs/src-html/org/apache/commons/collections4/trie/PatriciaTrie.html)
 also describes trie operations in terms of key width.
 
-## How the native implementation reduces work
-
-The Python implementation removes and reinserts priority keys even when the
-same owner both loses and gains an item. The [CPython extension](../fair_cache/_native.c)
-uses a single compressed trie over user IDs. Each branch remembers the winner
-and runner-up from its two children. The comparison still favors a longer
-queue and then an older head.
-
-Three candidates suffice to choose the next victim.
-
-1. **The trie winner** represents the indexed queues. When a winner loses
-   an item, compare the new candidate with the stored runner-up at each
-   branch it previously won. Once it reaches a branch it already lost, its
-   lower priority cannot change the winner there. Update that runner-up and stop.
-2. **The first waiting user** represents newly arrived single-item queues.
-   They wait in arrival order. A second item moves the user into the trie.
-   A queue that shrinks to one item stays indexed, since its remaining
-   item could be older than anything in the waiting list.
-3. **The previous writer** may have gained an item without an immediate
-   update to its path. It is the only user whose priority could have improved.
-   Compare it directly with the other candidates. If it wins and loses an
-   item, its count returns to the indexed count. Only its head became newer.
-   If a different user wins, repair the writer's path before changing the tree.
-
-The most common full-cache write moves the evicted item's FIFO link to the
-writer's queue. When the writer owns the victim, the queue simply rotates.
-Python receives the original evicted object, including its payload.
-
-Each owner ID maps to a lookup slot that holds up to two waiting users and
-a hint for a trie leaf. Every hit checks the full ID. More collisions go to
-the trie. IDs sharing an eight-byte suffix intentionally exercise this path
-in the tests. A length byte followed by up to 64 UTF-8 bytes bounds each
-trie path at 520 bit tests. There are no variable-length collision chains
-or growing hash tables.
-
-The slot table is allocated at construction, with 16 to 32,768 slots
-depending on capacity. On a 64-bit build this costs 512 bytes to 1 MiB,
-even for an empty cache. The other structures grow with resident items.
-For a very large, sparsely populated cache this overhead may matter.
-
-The batch API materializes its input once, then calls the same native write
-routine for each item. It builds a list of results, saving repeated trips
-through the interpreter. The algorithm remains sequential.
-
-## The heap alternative
+## When the heap wins
 
 The [indexed heap](../fair_cache/heap.py) uses the equivalent priority
 `(-count, head timestamp)`. Each dictionary entry knows its heap position.
@@ -187,6 +143,7 @@ at the root can only move down. Updating positions on every swap avoids
 leaving stale records behind. The heap performs O(log(U + 1)) comparisons
 per update, with expected amortized dictionary and list costs.
 
-The [benchmarks](benchmarks.md) include both Python implementations and the
-native extension. Index maintenance has a cost even when the path length is
-bounded. Measure on the expected distribution of writers.
+On the [benchmark machine](benchmarks.md), the heap averaged less time per
+write at 16 and 256 users. The trie pulled ahead at 4,096 users. Index
+maintenance has a cost even when the path length is bounded. For an actual
+workload, measure both on the expected distribution of writers.
